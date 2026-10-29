@@ -1,1 +1,204 @@
-# knox-courier
+# Knox Courier
+
+Jira epic: [COD-200](https://piurel.atlassian.net/browse/COD-200).
+Vehicle spawning: [COD-205](https://piurel.atlassian.net/browse/COD-205).
+
+A small, separate Project Zomboid Build 42.21+ helper for single-player item
+requests from Codex on the Mac to the Steam Deck. It accepts **any registered
+full item type**, including loaded mods, and a separate single-vehicle spawn
+action with conservative placement checks. `Base.Pillow` is only an example.
+No Zom-Boy dependency, executable requests, Java agent, UI, or save-file editing.
+
+## First use
+
+The payload is deployed and globally enabled on the Deck. **Manually restart
+Project Zomboid if it was already running, then create/load your intended new
+single-player save.** Check that Knox Courier is enabled when creating it.
+Global mod defaults apply to new saves; they do not change existing saves' lists.
+No item request was submitted during setup.
+
+From this repository on the Mac:
+
+```sh
+python3 scripts/knox-courier.py ready
+```
+
+This prints the observed `save` (`mode/folder`), character `player`, slot,
+session and heartbeat age. It must say `ready`. The helper only runs with one
+living local player, outside multiplayer. It polls every two wall-clock seconds
+while gameplay ticks. Pausing/menu/exit may stop ticks; a heartbeat older than
+ten seconds makes the CLI unready. Resume gameplay before requesting an item.
+The configured SSH alias must be reachable; no listening server or port is added.
+
+For a user-authorized delivery, use the exact intended save/player from `ready`:
+
+```sh
+python3 scripts/knox-courier.py give Base.Pillow \
+  --save 'Sandbox/YOUR_NEW_SAVE' --player 'First Last'
+python3 scripts/knox-courier.py give SomeLoadedMod.ItemName --quantity 2 \
+  --save 'Sandbox/YOUR_NEW_SAVE' --player 'First Last'
+python3 scripts/knox-courier.py result REQUEST_UUID
+```
+
+These are examples, not setup steps to execute automatically. Quantity defaults
+to one and is limited to 1–20. CLI prints the UUID before SSH submission, waits
+up to about 12 seconds for the game, then reports the receipt or pending state.
+`--wait 0` submits without waiting. Exit 0 means success/ready/verified/enabled;
+exit 2 means not ready, pending, unknown, uncertain or a game rejection; exit 1
+means a transport/validation error. Preserve the UUID in every case.
+
+### Translating item descriptions
+
+Resolve human names to actual `Module.Item` identifiers before submission.
+The installed Mac vanilla scripts currently live under:
+
+```text
+/Users/visinescu/Library/Application Support/Steam/steamapps/common/ProjectZomboid/Project Zomboid.app/Contents/Java/media/scripts/
+```
+
+For example, `rg -n -i 'item .*pillow'` there locates `Pillow` and
+`Pillow_Crafted` in `generated/items/normal.txt`; inspect the enclosing
+`module Base` declaration to establish `Base.Pillow`. Search item IDs, display
+name translations, and context when the ordinary name differs from the ID.
+For modded items, inspect that mod's `media/scripts/` in the Deck's local mods
+or `steamapps/workshop/content/108600/` and confirm the mod is enabled in the
+active save. Do not guess from a filename or assume the Mac and Deck mod sets
+match. For approximate descriptions or ambiguous variants, choose the best
+matching registered item without waiting for item-choice confirmation, then
+report the resolved type and any meaningful difference. Readiness, target
+identity, and uncertain-outcome checks still apply. The game's live script manager remains
+the final item-existence check and rejects unknown types without a grant.
+
+## Vehicle delivery
+
+After deploying the vehicle-capable payload, manually restart/load the game.
+`ready` must report a fresh heartbeat with `capabilities=give,spawn_vehicle`.
+The CLI rejects older running payloads before archiving or publishing a vehicle
+request. Item requests remain compatible with the original protocol.
+
+Resolve an exact `module` + `vehicle` declaration in installed scripts, including
+templates and loaded-mod provenance. The running script manager checks the type
+again. A natural-language vehicle request authorizes one resolved vehicle, using
+the user's best-match preference. No unsolicited test spawn is authorized by
+setup or deployment.
+
+```sh
+python3 scripts/knox-courier.py vehicle Base.CarNormal \
+  --save 'Sandbox/YOUR_SAVE' --player 'First Last'
+python3 scripts/knox-courier.py result REQUEST_UUID
+```
+
+The player must be outdoors at ground level, outside a vehicle. Placement
+searches up to 80 nearby candidates within 16 tiles on either axis, using only
+loaded squares. A conservative footprint includes scaled vehicle extents,
+collision boxes/spheres and offsets, plus a clearance tile. Every footprint
+square must have outdoor solid ground, be free of solid obstacles, water,
+walls/fences/doors, moving objects and intersecting vehicles. Footprint radius
+is capped at 8 tiles; unsupported or oversized geometry is rejected. Open
+parking areas work better than cramped roads. The engine also checks placement.
+
+There are no user-supplied coordinates, scripts, quantity or tuning overrides.
+The vanilla `addVehicleDebug` API chooses skin and applies its own initial part
+condition/rust, fuel and key behavior. Courier does not add keys, refuel, repair,
+hotwire, unlock, or guarantee the vehicle can be driven immediately.
+
+A permanent claim records type and planned coordinates before the one engine
+call. A later gameplay poll checks the returned object in the live cell's
+vehicle set, its script and location. Only a successful match produces
+`state=success`, `spawned=1`, vehicle ID, SQL ID and coordinates. An object return
+alone is insufficient: this engine API may return an unregistered object after
+rejecting placement. A throw, nil, failed registration, lost confirmation or
+interrupted receipt remains uncertain and cannot be automatically retried.
+While registration is pending, `result` may report a claim without a receipt;
+inspect that same UUID again, never submit another UUID to retry it.
+
+Vehicle requests use protocol version 2 (`action=spawn_vehicle`, `vehicle=...`),
+sharing the same slot, target/session/expiry checks and evidence directories
+with version-1 item requests. Success verifies live creation, not disk
+persistence, collision behavior while driving or native crash recovery.
+
+See [vehicle validation](docs/vehicle-validation.md) for API evidence and the
+remaining native acceptance steps.
+
+## How delivery works
+
+Only `common/` and `42/` are mod payload. Python runs on the Mac and transiently
+over SSH on the Deck for fixed file operations. It does not evaluate requests
+as Python or Lua and installs no daemon. Deployment uses the known Proton root:
+
+```text
+/home/deck/.local/share/Steam/steamapps/compatdata/108600/pfx/drive_c/users/steamuser/Zomboid
+```
+
+Under its `Lua/KnoxCourier/` directory:
+
+| File | Purpose |
+| --- | --- |
+| `config.txt` | Explicit opt-in: `version=1`, `enabled=true`, `end=1` |
+| `status.txt` | Game-observed identity/session and heartbeat |
+| `request.txt` | One published request, replaced atomically over SSH |
+| `requests/UUID.txt` | Immutable submission intent archive |
+| `claims/UUID.txt` | Permanent evidence written before inventory changes |
+| `receipts/UUID.txt` | Success, rejection, partial or uncertain outcome |
+| `submit.lock` | Serializes concurrent CLI submissions |
+
+The wire format is bounded key/value lines, terminated by `end=1`. It includes
+protocol version, UUID, the fixed `give` action, full type, quantity, save,
+character, player slot, active-session token, and expiration. Values are data;
+newlines and arbitrary fields are rejected. A request expires after 30 seconds.
+The game validates all fields and checks the registered item, closes and reads
+back a permanent claim, calls `inventory:AddItem(fullType)` once per item, then
+writes and reads back the receipt. No packets or console commands are injected.
+
+### Outcomes and interruptions
+
+- `success` / `added_to_live_inventory`: the engine returned an item for each
+  requested addition. It confirms live inventory only, not a disk save.
+- `error`: validation rejected the request, or a delivery stopped partway.
+  Inspect `reason` and `added`; a partial delivery must not be retried blindly.
+- `pending`: submission evidence exists but no completed game receipt yet.
+- `uncertain`: a claim exists without a completed receipt, a previous attempt
+  was interrupted, or an inventory call threw. `added` is only the number of
+  confirmed returns before the failure; another item may have been added.
+- `unknown`, malformed files, SSH errors/timeouts: insufficient evidence.
+  Inspect the same UUID; do not manufacture a new request to retry the intent.
+
+Duplicates never deliberately repeat a claimed operation. Even an incomplete
+claim/receipt blocks replay. Unresolved/uncertain/partial requests block the
+single slot. Reusing `--id` with the same intent inspects only. A failed SSH
+submission may still have arrived; the printed UUID lets you check that case.
+A transport interruption between intent archive and publication remains pending
+and is not automatically republished.
+
+This is **not crash-proof exactly-once delivery**: the filesystem claim and the
+game's saved inventory are not one atomic transaction, and the Lua file API does
+not expose fsync. A crash can lose game progress independently of mailbox files.
+Do not delete claims/receipts, restore old mailboxes, or clear the slot to force a
+retry. For recovery, stop issuing deliveries, inspect the UUID and actual
+inventory with the user, preserve the evidence, and decide explicitly whether
+to retire the slot (move only `request.txt` aside) or authorize a new delivery.
+Retiring a slot never reverses or proves the previous inventory change.
+
+To disable future deliveries, set `enabled=false` in the mailbox config (keep
+`version=1` and `end=1`) or disable Knox Courier in the game's mod list and
+restart/load manually. No request is accepted while the config is disabled.
+
+## Development / redeployment
+
+Requires Python 3.9+, SSH, rsync and local Homebrew Lua for tests. No pip packages.
+
+```sh
+/opt/homebrew/bin/lua tests/courier_spec.lua
+/opt/homebrew/bin/lua tests/vehicle_spec.lua
+python3 -m unittest discover -s tests -p 'test_*.py' -v
+./scripts/deploy-steamdeck.sh
+python3 scripts/knox-courier.py enable-global
+```
+
+Compile each `*.lua` with `/opt/homebrew/bin/luac -p` as well. The deploy wrapper
+runs the CLI's destination preflight and SHA-256 verification. Only its two exact
+payload directories are synchronized; docs/tests/tools stay on the Mac.
+`enable-global` preserves other mods and backs up changed configuration files.
+It does not enable the helper in any existing save.
+
+See [validation](docs/validation.md) for completed checks and pending acceptance.
