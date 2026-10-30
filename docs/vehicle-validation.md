@@ -1,5 +1,72 @@
 # COD-205 — vehicle delivery validation, 2026-10-30
 
+## Subsequent native acceptance and 0.3.0 matching keys
+
+After the original implementation handoff below, the user explicitly tested
+indoor rejection and then confirmed a successful visible Volkswagen T2 spawn.
+The clean rejection was `e3a6c0ac-906b-4135-b740-ebbf9e8c1baf`, with
+`stand_outdoors_on_ground_outside_vehicle`, `spawned=0`. The successful request
+was `cfd23447-b1a3-4a30-9093-fe2a6bb8d02f`: `Base.CVUIVWT2`, runtime ID 253,
+SQL ID 5, coordinates 7353/5993/0, Mason Peyton in
+`Sandbox/2026-10-30_00-10-21`. Its receipt confirmed live world registration;
+the user then confirmed it worked. Driving and disk persistence were not tested.
+
+The user subsequently requested a matching inventory key on future vehicle
+deliveries and a key for that existing T2. Version 0.3.0 implements both:
+
+- New version-3 vehicle requests require `spawn_vehicle_key` capability and
+  add one key from `vehicle:createVehicleKey()` after world confirmation.
+  Its `getKeyId()` must match the vehicle; the exact instance is added to the
+  character inventory. Success requires `keyadded=1`, key ID and full key type.
+- The `key SPAWN_UUID` CLI publishes a version-3 `vehicle_key` request only
+  after verifying a successful same-save/character spawn receipt. Lua matches
+  the loaded vehicle by SQL ID and exact script. A bounded search of loaded
+  squares near the recorded location can recover a changed runtime ID.
+  Key-only success has `spawned=0`; it never spawns another vehicle.
+- Original version-2 spawn intents/receipts keep their no-key meaning. Claims
+  cover both steps of a new delivery. A key failure after a vehicle exists is
+  uncertain with `spawned=1`; neither step is automatically repeated, including
+  after failed receipt writes or loss of the in-memory pending object.
+- API evidence: vanilla `server/Vehicles/VehicleCommands.lua` getKey and
+  `client/DebugUIs/Scenarios/Trailer3Scenario_Arrival.lua` use
+  `createVehicleKey()` followed by `inventory:AddItem(key)`. Installed engine
+  bytecode confirms the factory copies the vehicle key ID and sets vehicle
+  naming/color. `Base.CarKey` is displayed as **Vehicle Key** in EN translation.
+- Validation: all 26 item Lua, 58 vehicle/key Lua and 24 Python tests pass,
+  along with all Lua/Python syntax checks and Bash wrapper syntax. Real-file
+  key-only round trips verify zero vehicle creation and no duplicate grant on
+  a second process. Payload deployment returned `verified`, 4 files, SHA-256.
+
+After the user manually restarted/loaded and authorized delivery with “Go”,
+fresh readiness confirmed Mason Peyton in the same save with `vehicle_key`
+capability. Key request `872db4bc-1322-4807-a7de-9f4fc6e6f115` returned success:
+`matching_key_added_to_inventory`, `spawned=0`, `keyadded=1`, `Base.CarKey`,
+key ID 72098431, source spawn `cfd23447-b1a3-4a30-9093-fe2a6bb8d02f`.
+The existing T2 retained SQL ID 5 at 7353/5993/0 while its runtime ID changed
+from 253 to 254. This natively confirms the key-only lookup across a manual
+reload and engine-returned matching inventory key addition without another
+vehicle spawn. The user then confirmed the key worked ("It worked great
+thanks"). This accepts the requested key delivery; it is not evidence of a
+deliberately tested driving session or key disk persistence.
+
+The user then explicitly requested another T2. Bundled request
+`3f7edf50-ef71-4cc0-84ca-43467e563b9d` returned
+`state=success`, `reason=spawned_in_live_world_with_key`, `spawned=1`,
+`keyadded=1`: `Base.CVUIVWT2`, runtime ID 252, SQL ID 6 at 7371/5991/0,
+with `Base.CarKey` key ID 68124551 added to Mason Peyton's inventory in the
+same save. This verifies the new-vehicle-plus-key path against native engine
+returns; the user has not separately confirmed this second van's appearance.
+
+Accepted scope is the indoor preflight rejection, first T2 creation and visible
+placement, matching-key delivery confirmed by the user, persistent-identity
+lookup across manual reload, and one bundled spawn/key success receipt. Driving,
+key persistence, crash recovery and general vehicle/mod coverage remain outside
+this acceptance. No automatic game lifecycle action or unsolicited spawn was
+performed. Receipt contents above were observed during the authorized deliveries;
+a later push-time SSH reread timed out and supplied no new evidence.
+
+## Original 0.2.0 implementation handoff (historical)
+
 Knox Courier 0.2.0 implementation, local checks and checksum-verified Deck
 deployment are complete.
 **Native vehicle creation, visible placement and usability remain unaccepted.**
