@@ -37,15 +37,21 @@ local function receipt(r, state, reason, added, extra)
         {"save", r.save or ""}, {"player", r.player or ""},
         {"session", r.session or ""}, {"timestamp", getTimestampMs()}
     }
-    if r.version == "2" then
+    if r.version == "2" or r.version == "3" then
         fields[#fields+1] = {"action", r.action or ""}
         fields[#fields+1] = {"vehicle", r.vehicle or ""}
         fields[#fields+1] = {"spawned", added or 0}
+        if r.action == "vehicle_key" then
+            fields[#fields+1] = {"source", r.source or ""}
+            fields[#fields+1] = {"sqlid", r.sqlid or ""}
+        end
     else
         fields[#fields+1] = {"item", r.item or ""}
         fields[#fields+1] = {"added", added or 0}
     end
-    for _, pair in ipairs(extra or {}) do fields[#fields+1] = pair end
+    for _, pair in ipairs(extra or {}) do
+        if not (r.action == "vehicle_key" and pair[1] == "sqlid") then fields[#fields+1] = pair end
+    end
     write("receipts/" .. r.id .. ".txt", fields)
 end
 function C.process(r, target, player, now)
@@ -61,25 +67,51 @@ function C.process(r, target, player, now)
         -- Vehicle registration is deferred by the engine until the next tick.
         -- Keep only this in-memory object; never call spawn again after a claim.
         local pending = C.pending
-        local valid = P.validate(pending.request, target, now)
-        local ok, extra = pcall(V.confirm, pending.vehicle, pending.request.vehicle, pending.plan)
-        if not valid and ok and extra then
-            receipt(pending.request, "success", "spawned_in_live_world", 1, extra)
-        else
-            receipt(pending.request, "uncertain", "vehicle_not_confirmed_do_not_replay", 0)
+        if not pending.outcome then
+            local valid = P.validate(pending.request, target, now)
+            local ok, extra = pcall(V.confirm, pending.vehicle, pending.request.vehicle, pending.plan)
+            pending.outcome = {state="uncertain", reason="vehicle_not_confirmed_do_not_replay", spawned=0}
+            if not valid and ok and extra then
+                -- Mark the key step attempted BEFORE calling the factory or
+                -- inventory. A receipt-write failure cannot repeat either.
+                local outcome = {state="success", reason="spawned_in_live_world", spawned=1, extra=extra}
+                pending.outcome = outcome
+                if pending.request.version == "3" then
+                    outcome.state="uncertain"; outcome.reason="vehicle_spawned_key_uncertain_do_not_replay"
+                    local keyOK, keyExtra = pcall(V.giveKey, pending.vehicle, player)
+                    if keyOK then
+                        for _, pair in ipairs(keyExtra) do extra[#extra+1]=pair end
+                        outcome.state="success"; outcome.reason="spawned_in_live_world_with_key"
+                    else extra[#extra+1]={"keyadded", 0} end
+                end
+            end
         end
+        local outcome = pending.outcome
+        receipt(pending.request, outcome.state, outcome.reason, outcome.spawned, outcome.extra)
         C.pending = nil; C.seen = r.id; return
     end
     local _, claimed = read("claims/" .. r.id .. ".txt")
     if claimed then receipt(r, "uncertain", "previous_attempt_do_not_replay"); C.seen = r.id; return end
     local reason, quantity = P.validate(r, target, now)
     if reason then receipt(r, "error", reason); C.seen = r.id; return end
-    local plan
+    local plan, keyVehicle, keyExtra
     if r.action == "spawn_vehicle" then
         local ok, result, problem = pcall(V.plan, r.vehicle, player)
         if not ok then receipt(r, "error", "vehicle_preflight_failed"); C.seen = r.id; return end
         plan = result
         if not plan then receipt(r, "error", problem); C.seen = r.id; return end
+    elseif r.action == "vehicle_key" then
+        local source = read("receipts/" .. r.source .. ".txt")
+        if not source or source.id ~= r.source or source.state ~= "success" or source.action ~= "spawn_vehicle" or
+            source.spawned ~= "1" or source.save ~= target.save or source.player ~= target.player or
+            source.vehicle ~= r.vehicle or source.sqlid ~= r.sqlid then
+            receipt(r, "error", "confirmed_vehicle_source_required"); C.seen = r.id; return
+        end
+        local ok, found = pcall(V.find, source)
+        if not ok or not found then receipt(r, "error", "referenced_vehicle_not_loaded"); C.seen = r.id; return end
+        keyVehicle = found
+        keyExtra = V.confirm(found, r.vehicle, {x=found:getX(), y=found:getY()})
+        if not keyExtra then receipt(r, "error", "referenced_vehicle_not_confirmed"); C.seen = r.id; return end
     elseif not getScriptManager():FindItem(r.item) then receipt(r, "error", "unknown_item"); C.seen = r.id; return end
     -- Close and read back the claim BEFORE invoking any inventory/world mutation.
     local claimFields = {{"id", r.id}, {"session", target.session}}
@@ -88,10 +120,25 @@ function C.process(r, target, player, now)
         claimFields[#claimFields+1] = {"x", plan.x}
         claimFields[#claimFields+1] = {"y", plan.y}
         claimFields[#claimFields+1] = {"z", 0}
+    elseif keyVehicle then
+        claimFields[#claimFields+1] = {"vehicle", r.vehicle}
+        claimFields[#claimFields+1] = {"sqlid", r.sqlid}
+        claimFields[#claimFields+1] = {"source", r.source}
     end
     write("claims/" .. r.id .. ".txt", claimFields)
     local claim = read("claims/" .. r.id .. ".txt")
     if not claim or claim.id ~= r.id or claim.session ~= target.session then error("claim verification failed") end
+    if keyVehicle then
+        local ok, extra = pcall(V.giveKey, keyVehicle, player)
+        if ok then
+            for _, pair in ipairs(extra) do keyExtra[#keyExtra+1]=pair end
+            receipt(r, "success", "matching_key_added_to_inventory", 0, keyExtra)
+        else
+            keyExtra[#keyExtra+1]={"keyadded", 0}
+            receipt(r, "uncertain", "key_delivery_uncertain_do_not_replay", 0, keyExtra)
+        end
+        C.seen = r.id; return
+    end
     if plan then
         local ok, vehicle = pcall(V.spawn, r.vehicle, plan)
         if not ok or not vehicle then
@@ -134,7 +181,7 @@ function C.tick()
     end
     write("status.txt", {{"version", "1"}, {"state", C.fault and "fault" or "ready"},
         {"reason", C.fault or "eligible_single_player"}, {"save", save}, {"player", name},
-        {"slot", "0"}, {"session", C.session}, {"timestamp", now}, {"capabilities", "give,spawn_vehicle"}})
+        {"slot", "0"}, {"session", C.session}, {"timestamp", now}, {"capabilities", "give,spawn_vehicle,spawn_vehicle_key,vehicle_key"}})
 end
 Events.OnTick.Add(function()
     local ok, problem = pcall(C.tick)

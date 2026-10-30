@@ -48,9 +48,10 @@ def main():
     for op in ['ready', 'deploy', 'enable-global']:
         sub.add_parser(op)
     r = sub.add_parser('result'); r.add_argument('id')
-    for action in ['give', 'vehicle']:
+    for action in ['give', 'vehicle', 'key']:
         g = sub.add_parser(action)
-        g.add_argument('item' if action == 'give' else 'vehicle', help='exact registered Module.Type')
+        g.add_argument('source' if action == 'key' else ('item' if action == 'give' else 'vehicle'),
+                       help='successful spawn UUID' if action == 'key' else 'exact registered Module.Type')
         if action == 'give':
             g.add_argument('--quantity', type=int, default=1, choices=range(1, 21))
         else:
@@ -66,11 +67,11 @@ def main():
         result = remote({'op': 'enable'})
     else:
         packet = vars(a).copy(); packet.pop('wait', None)
-        if a.op in ['give', 'vehicle']:
+        if a.op in ['give', 'vehicle', 'key']:
             packet['id'] = a.id or str(uuid.uuid4())
             print(json.dumps({'id': packet['id'], 'state': 'submitting'}), flush=True)
         result = remote(packet)
-        if a.op in ['give', 'vehicle']:
+        if a.op in ['give', 'vehicle', 'key']:
             deadline = time.monotonic() + a.wait
             while result['state'] == 'pending' and time.monotonic() < deadline:
                 time.sleep(2)

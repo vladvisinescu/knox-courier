@@ -104,7 +104,7 @@ class MailboxTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'SHA-256'):m.handle({'op':'verify','checksums':{}})
 
     def vehicle_intent(self):
-        self.status['capabilities'] = 'give,spawn_vehicle'
+        self.status['capabilities'] = 'give,spawn_vehicle,spawn_vehicle_key,vehicle_key'
         m.atomic(m.BOX / 'status.txt', m.encode(self.status))
         return {k: v for k, v in self.intent.items() if k != 'item'} | dict(op='vehicle', vehicle='ExampleMod.TestVehicle')
 
@@ -119,7 +119,7 @@ class MailboxTests(unittest.TestCase):
         a = self.vehicle_intent()
         self.assertEqual(m.handle(a)['state'], 'pending')
         request = m.read(m.BOX / 'request.txt')
-        self.assertEqual(request['version'], '2')
+        self.assertEqual(request['version'], '3')
         self.assertEqual(request['action'], 'spawn_vehicle')
         self.assertNotIn('item', request)
         (m.BOX / 'request.txt').unlink()
@@ -138,9 +138,9 @@ class MailboxTests(unittest.TestCase):
         a = self.vehicle_intent(); m.handle(a)
         receipt = m.read(m.BOX / 'request.txt')
         receipt.pop('end')
-        receipt.update(state='success', spawned='1', reason='spawned_in_live_world', vehicleid='12', sqlid='34', x='7', y='100', z='0')
+        receipt.update(state='success', spawned='1', reason='spawned_in_live_world_with_key', vehicleid='12', sqlid='34', x='7', y='100', z='0', keyadded='1', keyid='5678', keytype='Base.CarKey')
         path = m.BOX / 'receipts' / (a['id']+'.txt')
-        for change in [dict(spawned='0'), dict(vehicle='Base.Other'), dict(action='give'), dict(x='nan'), dict(sqlid='bad'), dict(vehicleid='')]:
+        for change in [dict(spawned='0'), dict(vehicle='Base.Other'), dict(action='give'), dict(x='nan'), dict(sqlid='bad'), dict(vehicleid=''), dict(keyadded='0'), dict(keyid='-1'), dict(keytype='bad')]:
             with self.subTest(change=change):
                 m.atomic(path, m.encode(receipt | change))
                 with self.assertRaises(ValueError): m.result(a['id'])
@@ -166,8 +166,79 @@ class MailboxTests(unittest.TestCase):
         self.assertEqual(receipt['spawned'], '1')
         self.assertEqual(receipt['vehicle'], a['vehicle'])
         self.assertEqual(receipt['sqlid'], '34')
+        self.assertEqual(receipt['keyadded'], '1')
         second = subprocess.run(args, cwd=repo, check=True, capture_output=True, text=True)
         self.assertEqual(second.stdout.strip(), '0')
+
+    def key_intent(self):
+        self.vehicle_intent()
+        source_id = str(uuid.uuid4())
+        source = dict(version='2', id=source_id, action='spawn_vehicle', vehicle='ExampleMod.TestVehicle',
+                      quantity='1', save=self.intent['save'], player=self.intent['player'], session='old-session',
+                      slot='0', expires='1')
+        m.atomic(m.BOX / 'requests' / (source_id+'.txt'), m.encode(source))
+        m.atomic(m.BOX / 'receipts' / (source_id+'.txt'), m.encode(source | dict(state='success',
+                 reason='spawned_in_live_world', spawned='1', vehicleid='12', sqlid='34', x='107', y='100', z='0')))
+        return {k: v for k, v in self.intent.items() if k != 'item'} | dict(op='key', source=source_id)
+
+    def test_old_vehicle_payload_cannot_silently_omit_bundled_key(self):
+        a = self.vehicle_intent()
+        self.status['capabilities'] = 'give,spawn_vehicle'
+        m.atomic(m.BOX / 'status.txt', m.encode(self.status))
+        with self.assertRaisesRegex(ValueError, 'matching-key capability'): m.handle(a)
+        self.assertFalse((m.BOX / 'requests' / (a['id']+'.txt')).exists())
+
+    def test_key_only_derives_exact_persistent_identity_from_legacy_receipt(self):
+        a = self.key_intent(); self.assertEqual(m.handle(a)['state'], 'pending')
+        request = m.read(m.BOX / 'request.txt')
+        self.assertEqual((request['version'], request['action'], request['vehicle'], request['sqlid']),
+                         ('3', 'vehicle_key', 'ExampleMod.TestVehicle', '34'))
+        (m.BOX / 'request.txt').unlink()
+        self.assertEqual(m.handle(a)['state'], 'pending')
+        self.assertFalse((m.BOX / 'request.txt').exists())
+        with self.assertRaisesRegex(ValueError, 'different intent'):
+            m.handle(self.vehicle_intent())
+
+    def test_key_only_refuses_unknown_uncertain_or_foreign_source(self):
+        a = self.key_intent()
+        for change in [dict(source=str(uuid.uuid4())), dict(save='Sandbox/Other'), dict(player='Other')]:
+            with self.subTest(change=change), self.assertRaises(ValueError): m.handle(a | change)
+        receipt_path = m.BOX / 'receipts' / (a['source']+'.txt')
+        receipt = m.read(receipt_path); receipt.pop('end'); receipt['state']='uncertain'
+        m.atomic(receipt_path, m.encode(receipt))
+        with self.assertRaisesRegex(ValueError, 'successful vehicle'): m.handle(a)
+        self.assertFalse((m.BOX / 'request.txt').exists())
+
+    def test_key_only_requires_new_running_capability(self):
+        a = self.key_intent()
+        self.status['capabilities']='give,spawn_vehicle'
+        m.atomic(m.BOX / 'status.txt', m.encode(self.status))
+        with self.assertRaisesRegex(ValueError, 'manually restart'): m.handle(a)
+        self.assertFalse((m.BOX / 'requests' / (a['id']+'.txt')).exists())
+
+    def test_key_only_file_roundtrip_and_restart_cannot_spawn_or_duplicate(self):
+        a = self.key_intent(); m.handle(a)
+        repo = Path(__file__).resolve().parents[1]
+        args = ['/opt/homebrew/bin/lua', 'tests/file_runtime.lua', str(m.BOX.parent), str(int(time.time()*1000)), 's']
+        first = subprocess.run(args, cwd=repo, check=True, capture_output=True, text=True)
+        self.assertEqual(first.stdout.strip(), '0')
+        receipt = m.result(a['id'])
+        self.assertEqual((receipt['state'], receipt['spawned'], receipt['keyadded'], receipt['keyid']), ('success','0','1','5678'))
+        self.assertEqual(receipt['source'], a['source'])
+        second = subprocess.run(args, cwd=repo, check=True, capture_output=True, text=True)
+        self.assertEqual(second.stdout.strip(), '0')
+
+    def test_key_only_success_receipt_cannot_claim_spawn_or_wrong_identity(self):
+        a=self.key_intent();m.handle(a)
+        receipt=m.read(m.BOX/'request.txt');receipt.pop('end')
+        receipt.update(state='success',reason='matching_key_added_to_inventory',spawned='0',keyadded='1',
+                       keyid='5678',keytype='Base.CarKey',vehicleid='12',x='107',y='100',z='0')
+        path=m.BOX/'receipts'/(a['id']+'.txt')
+        for change in [dict(spawned='1'),dict(keyadded='0'),dict(keyid='-1'),dict(sqlid='999'),dict(source=str(uuid.uuid4()))]:
+            with self.subTest(change=change):
+                m.atomic(path,m.encode(receipt|change))
+                with self.assertRaises(ValueError):m.result(a['id'])
+        m.atomic(path,m.encode(receipt));self.assertEqual(m.result(a['id'])['state'],'success')
 
 
 if __name__ == '__main__': unittest.main()

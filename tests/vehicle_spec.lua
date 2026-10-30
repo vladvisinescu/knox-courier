@@ -1,5 +1,6 @@
 package.path = 'common/media/lua/shared/?.lua;common/media/lua/client/?.lua;' .. package.path
 local files, failWrite, calls, registered, spawnMode, blocked, geometry, playerZ, indoors, inVehicle
+local keyMode, keyFactories, keyAdds
 local now = 1800000000000
 local function vector(x,y,z) return {x=function() return x end,y=function() return y end,z=function() return z end} end
 local script = {
@@ -17,16 +18,23 @@ local function square(x,y)
   TreatAsSolidFloor=function() return blocked~='floor' end,
   isFree=function() return blocked~='solid' and not obstacle end,
   getMovingObjects=function() return {size=function() return blocked=='person' and 1 or 0 end} end,
-  getVehicleContainer=function() return blocked=='vehicle' and {} or nil end,
+  getVehicleContainer=function() return (keyMode=='lookupmiss' and x==0 and y==100) and registered or (blocked=='vehicle' and {} or nil) end,
   getProperties=function() return {has=function(_, flag) return blocked==flag end} end,
   x=x,y=y}
 end
 local cell={getGridSquare=function(_,x,y) return square(x,y) end,
  getVehicles=function() return {contains=function(_,v) return registered==v end} end}
 local player={getSquare=function() return square(0,100) end,getX=function() return 0 end,
- getY=function() return 100 end,getZ=function() return playerZ end,getVehicle=function() return inVehicle end}
+ getY=function() return 100 end,getZ=function() return playerZ end,getVehicle=function() return inVehicle end,
+ getInventory=function() return {AddItem=function(_,key)
+  keyAdds=keyAdds+1
+  if keyMode=='addthrow' then error('may have added') end
+  if keyMode=='addnil' then return nil end
+  return key
+ end} end}
 function getCell() return cell end
 function getTimestampMs() return now end
+function getVehicleById() return keyMode~='lookupmiss' and registered or nil end
 function getScriptManager() return {getVehicle=function(_,name) return name~='Base.Missing' and geometry or nil end} end
 function getFileReader(path)
  if not files[path] then return nil end
@@ -45,7 +53,14 @@ function addVehicleDebug(fullType, direction, skin, sq)
  if spawnMode=='nil' then return nil end
  local v={getScriptName=function() return spawnMode=='wrongtype' and 'Base.Other' or fullType end,
   getX=function() return sq.x end,getY=function() return sq.y end,getZ=function() return 0 end,
-  getId=function() return 12 end,getSqlId=function() return 34 end}
+  getId=function() return 12 end,getSqlId=function() return 34 end,
+  getKeyId=function() return 5678 end,createVehicleKey=function()
+   keyFactories=keyFactories+1
+   if keyMode=='factorythrow' then error('factory') end
+   if keyMode=='factorynil' then return nil end
+   return {getKeyId=function() return keyMode=='mismatch' and 999 or 5678 end,
+    getFullType=function() return 'Base.CarKey' end}
+  end}
  if spawnMode~='ghost' then registered=v end
  return v
 end
@@ -64,6 +79,7 @@ local tests=0
 local function run(name,fn)
  files={};failWrite=nil;calls=0;registered=nil;spawnMode=nil;blocked=nil;geometry=script;playerZ=0;indoors=false;inVehicle=nil
  C.seen=nil;C.pending=nil;C.fault=nil
+ keyMode=nil;keyFactories=0;keyAdds=0
  fn();tests=tests+1;print('PASS '..name)
 end
 run('registered vehicle receipt and duplicate protection',function()
@@ -152,5 +168,68 @@ run('unsupported collision shape rejects without guessing bounds',function()
  geometry=setmetatable({getPhysicsShapeCount=function() return 1 end,
   getPhysicsShape=function() return {getTypeString=function() return 'mesh' end} end},{__index=script})
  process();assert(calls==0 and receipt():find('unsupported_vehicle_geometry'))
+end)
+local function keyed() local r=req();r.version='3';return r end
+local function processKeyed() process(keyed()) end
+run('new vehicle adds one matching key and never duplicates it',function()
+ processKeyed();assert(keyAdds==0);processKeyed()
+ assert(calls==1 and keyAdds==1 and keyFactories==1 and receipt():find('keyid=5678') and receipt():find('keyadded=1'))
+ C.seen=nil;processKeyed();assert(calls==1 and keyAdds==1)
+end)
+run('legacy vehicle request retains original no-key meaning',function()
+ process();process();assert(calls==1 and keyFactories==0 and not receipt():find('keyadded='))
+end)
+for _,mode in ipairs({'factorythrow','factorynil','mismatch','addthrow','addnil'}) do
+ run('key failure '..mode..' records spawned vehicle and blocks replay',function()
+  keyMode=mode;processKeyed();processKeyed()
+  assert(receipt():find('state=uncertain') and receipt():find('spawned=1') and receipt():find('keyadded=0'))
+  local n=keyAdds;C.seen=nil;processKeyed();assert(calls==1 and keyAdds==n)
+ end)
+end
+run('failed receipt after key never repeats key insertion',function()
+ processKeyed();failWrite='KnoxCourier/receipts/'..id..'.txt';assert(not pcall(processKeyed))
+ assert(calls==1 and keyAdds==1)
+ failWrite=nil;processKeyed();assert(keyAdds==1 and receipt():find('state=success'))
+end)
+run('runtime restart after key leaves claim and never repeats it',function()
+ processKeyed();failWrite='KnoxCourier/receipts/'..id..'.txt';assert(not pcall(processKeyed))
+ C.pending=nil;failWrite=nil;processKeyed();assert(keyAdds==1 and receipt():find('state=uncertain'))
+end)
+local sourceID='abcdefab-1234-1234-1234-123456789abc'
+local function keyRequest()
+ local r=keyed();r.action='vehicle_key';r.source=sourceID;r.sqlid='34';return r
+end
+local function sourceReceipt(changes)
+ local s={version='2',id=sourceID,state='success',action='spawn_vehicle',spawned='1',vehicle='Base.CarNormal',
+  save=target.save,player=target.player,sqlid='34',vehicleid='12',x='0',y='100',z='0'}
+ for k,v in pairs(changes or {}) do s[k]=v end
+ local text='';for k,v in pairs(s) do text=text..k..'='..v..'\n' end
+ files['KnoxCourier/receipts/'..sourceID..'.txt']=text..'end=1\n'
+end
+local function existingVehicle()
+ addVehicleDebug('Base.CarNormal','N',nil,{x=0,y=100});calls=0;sourceReceipt()
+end
+run('key-only gives existing vehicle key with zero spawns',function()
+ existingVehicle();process(keyRequest());assert(calls==0 and keyAdds==1 and receipt():find('spawned=0') and receipt():find('state=success'))
+ C.seen=nil;process(keyRequest());assert(calls==0 and keyAdds==1)
+end)
+run('key-only recovers changed runtime ID by persistent identity',function()
+ existingVehicle();keyMode='lookupmiss';process(keyRequest())
+ assert(calls==0 and keyAdds==1 and receipt():find('state=success'))
+end)
+for _,change in ipairs({{sqlid='99'},{vehicle='Base.Other'},{save='Sandbox/Other'},{state='uncertain'},{action='vehicle_key'}}) do
+ run('key-only rejects unrelated source '..next(change),function()
+  existingVehicle();sourceReceipt(change);process(keyRequest());assert(calls==0 and keyAdds==0 and receipt():find('state=error'))
+ end)
+end
+run('key-only missing vehicle never substitutes or respawns',function()
+ sourceReceipt();process(keyRequest());assert(calls==0 and keyAdds==0 and receipt():find('referenced_vehicle_not_loaded'))
+end)
+run('key-only claim failure cannot grant key',function()
+ existingVehicle();failWrite='KnoxCourier/claims/'..id..'.txt';assert(not pcall(process,keyRequest()));assert(keyAdds==0 and calls==0)
+end)
+run('key-only receipt failure blocks repeated grant after restart',function()
+ existingVehicle();failWrite='KnoxCourier/receipts/'..id..'.txt';assert(not pcall(process,keyRequest()));assert(keyAdds==1)
+ failWrite=nil;process(keyRequest());assert(keyAdds==1 and receipt():find('state=uncertain'))
 end)
 print(tests..' vehicle Lua checks passed')

@@ -82,16 +82,30 @@ def result(request_id):
         intent = read(BOX / 'requests' / (request_id + '.txt'))
         if receipt.get('id') != request_id or receipt.get('state') not in ['success', 'error', 'uncertain']:
             raise ValueError('receipt identity/state mismatch; do not replay')
-        vehicle = intent and intent.get('version') == '2' and intent.get('action') == 'spawn_vehicle'
+        vehicle = intent and intent.get('version') in ['2', '3'] and intent.get('action') in ['spawn_vehicle', 'vehicle_key']
+        key_only = vehicle and intent['action'] == 'vehicle_key'
+        with_key = vehicle and intent['version'] == '3'
         keys = ['id', 'save', 'player', 'quantity', 'session']
         keys += ['version', 'action', 'vehicle'] if vehicle else ['item']
+        if key_only:
+            keys += ['source', 'sqlid']
         if not intent or any(receipt.get(k) != intent.get(k) for k in keys):
             raise ValueError('receipt does not match archived intent; do not replay')
-        if receipt['state'] == 'success' and receipt.get('spawned' if vehicle else 'added') != intent['quantity']:
+        count_field = 'keyadded' if key_only else ('spawned' if vehicle else 'added')
+        if receipt['state'] == 'success' and receipt.get(count_field) != intent['quantity']:
             raise ValueError('inconsistent success count; do not replay')
         if vehicle and receipt['state'] == 'success':
-            if receipt.get('reason') != 'spawned_in_live_world':
+            reason = 'matching_key_added_to_inventory' if key_only else ('spawned_in_live_world_with_key' if with_key else 'spawned_in_live_world')
+            if receipt.get('reason') != reason:
                 raise ValueError('vehicle success missing world confirmation; do not replay')
+            if key_only and receipt.get('spawned') != '0':
+                raise ValueError('key-only receipt reports unexpected spawn; do not replay')
+            if with_key:
+                try:
+                    if receipt.get('keyadded') != '1' or int(receipt['keyid']) < 0 or not re.fullmatch(r'[A-Za-z0-9_]+\.[A-Za-z0-9_]+', receipt['keytype']):
+                        raise ValueError('matching key not confirmed')
+                except (KeyError, ValueError) as e:
+                    raise ValueError('vehicle success missing matching key evidence; do not replay') from e
             try:
                 int(receipt['vehicleid']); int(receipt['sqlid'])
                 coordinates = [float(receipt[k]) for k in ['x', 'y', 'z']]
@@ -159,12 +173,21 @@ def handle(a):
         return readiness()
     if op == 'result':
         return result(a['id'])
-    if op not in ['give', 'vehicle']:
+    if op not in ['give', 'vehicle', 'key']:
         raise ValueError('unsupported operation')
-    vehicle = op == 'vehicle'
+    key_only = op == 'key'
+    vehicle = op in ['vehicle', 'key']
     type_field = 'vehicle' if vehicle else 'item'
-    action = 'spawn_vehicle' if vehicle else 'give'
+    action = 'vehicle_key' if key_only else ('spawn_vehicle' if vehicle else 'give')
     request_id = valid_id(a['id'])
+    if key_only:
+        source_id = valid_id(a['source'])
+        source = result(source_id)
+        if source.get('state') != 'success' or source.get('action') != 'spawn_vehicle' or source.get('spawned') != '1' or any(source.get(k) != a[k] for k in ['save', 'player']):
+            raise ValueError('successful vehicle spawn receipt for intended save/player required')
+        if int(source['sqlid']) < 1:
+            raise ValueError('persistent vehicle identity unavailable')
+        a = a | {'vehicle': source['vehicle'], 'sqlid': source['sqlid']}
     if not re.fullmatch(r'[A-Za-z0-9_]+\.[A-Za-z0-9_]+', a[type_field]) or len(a[type_field]) > 160:
         raise ValueError('full registered type required')
     if type(a['quantity']) is not int or not 1 <= a['quantity'] <= 20:
@@ -179,7 +202,7 @@ def handle(a):
         if old:
             if old.get('action') != action:
                 raise ValueError('ID already belongs to different intent')
-            for key in ['save', 'player', type_field, 'quantity']:
+            for key in ['save', 'player', type_field, 'quantity'] + (['source', 'sqlid'] if key_only else []):
                 if old.get(key) != str(a[key]):
                     raise ValueError('ID already belongs to different intent')
             return result(request_id)  # Inspection only; never resubmit an existing ID.
@@ -193,11 +216,14 @@ def handle(a):
         s = readiness()
         if s['state'] != 'ready' or s['save'] != a['save'] or s['player'] != a['player']:
             raise ValueError('not ready for intended save/player; run ready')
-        if vehicle and 'spawn_vehicle' not in s.get('capabilities', '').split(','):
-            raise ValueError('running mod lacks vehicle capability; manually restart/load the updated mod')
-        request = {'version': '2' if vehicle else '1', 'id': request_id, 'action': action, 'save': a['save'], 'player': a['player'],
+        capability = 'vehicle_key' if key_only else ('spawn_vehicle_key' if vehicle else 'give')
+        if vehicle and capability not in s.get('capabilities', '').split(','):
+            raise ValueError('running mod lacks matching-key capability; manually restart/load the updated mod')
+        request = {'version': '3' if vehicle else '1', 'id': request_id, 'action': action, 'save': a['save'], 'player': a['player'],
                    'slot': s['slot'], 'session': s['session'], type_field: a[type_field], 'quantity': a['quantity'],
                    'expires': int(time.time() * 1000) + 30000}
+        if key_only:
+            request.update(source=a['source'], sqlid=a['sqlid'])
         text = encode(request)
         # An interruption between archive and slot publication stays pending, never replayed.
         atomic(archive, text)

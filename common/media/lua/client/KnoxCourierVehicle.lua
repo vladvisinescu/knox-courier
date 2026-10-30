@@ -1,5 +1,5 @@
 -- One bounded, data-only vehicle spawn. Never load chunks, move the player,
--- repair/refuel a vehicle, grant keys, or retry an engine call.
+-- repair/refuel a vehicle or retry an engine call. Keys come from the exact vehicle.
 local V = {}
 local function finite(n)
     return type(n) == "number" and n == n and math.abs(n) < 10000000
@@ -95,5 +95,39 @@ function V.confirm(vehicle, fullType, plan)
         math.abs(x-plan.x) > 1 or math.abs(y-plan.y) > 1 or math.abs(z) > 0.5 then return nil end
     return {{"vehicleid", vehicle:getId()}, {"sqlid", vehicle:getSqlId()},
         {"x", x}, {"y", y}, {"z", z}, {"direction", "N"}, {"defaults", "engine"}}
+end
+function V.giveKey(vehicle, player)
+    local key = vehicle:createVehicleKey()
+    if not key or key:getKeyId() < 0 or key:getKeyId() ~= vehicle:getKeyId() then
+        error("matching vehicle key unavailable")
+    end
+    local added = player:getInventory():AddItem(key)
+    if not added or added:getKeyId() ~= vehicle:getKeyId() then error("key inventory addition not confirmed") end
+    return {{"keyadded", 1}, {"keyid", added:getKeyId()}, {"keytype", added:getFullType()}}
+end
+function V.find(source)
+    -- The SQL ID survives reloads; the short runtime ID may change. Only use
+    -- a confirmed receipt from the same save, never select by model alone.
+    local function matches(vehicle)
+        return vehicle and getCell():getVehicles():contains(vehicle) and
+            tostring(vehicle:getSqlId()) == source.sqlid and vehicle:getScriptName() == source.vehicle
+    end
+    local vehicle = getVehicleById(tonumber(source.vehicleid))
+    if matches(vehicle) then return vehicle end
+    local x, y, z = tonumber(source.x), tonumber(source.y), tonumber(source.z)
+    if not finite(x) or not finite(y) or not finite(z) then return nil end
+    -- Bounded fallback for an ID changed by a manual reload: search only
+    -- loaded squares near the recorded spawn. Never load/teleport or respawn.
+    x, y, z = math.floor(x), math.floor(y), math.floor(z)
+    for dx = -32, 32 do
+        for dy = -32, 32 do
+            local square = getCell():getGridSquare(x+dx, y+dy, z)
+            if square then
+                vehicle = square:getVehicleContainer()
+                if matches(vehicle) then return vehicle end
+            end
+        end
+    end
+    return nil
 end
 return V

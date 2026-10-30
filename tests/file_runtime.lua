@@ -34,10 +34,17 @@ IsoFlagType={};IsoDirections={N='N'}
 function addVehicleDebug(name,dir,skin,sq)
  added=added+1
  spawned={getScriptName=function() return name end,getX=function() return sq.x end,getY=function() return sq.y end,
- getZ=function() return 0 end,getId=function() return 12 end,getSqlId=function() return 34 end}
+ getZ=function() return 0 end,getId=function() return 12 end,getSqlId=function() return 34 end,
+ getKeyId=function() return 5678 end,createVehicleKey=function() return {
+  getKeyId=function() return 5678 end,getFullType=function() return 'Base.CarKey' end} end}
  return spawned
 end
-local player={getInventory=function() return {AddItem=function() added=added+1;return {} end} end,
+function getVehicleById() return spawned end
+if r.action=='vehicle_key' then addVehicleDebug(r.vehicle,'N',nil,{x=107,y=100});added=0 end
+local player={getInventory=function() return {AddItem=function(_,item)
+ if type(item)=='table' then return item end
+ added=added+1;return {}
+ end} end,
  getSquare=function() return square(100,100) end,getX=function() return 100 end,getY=function() return 100 end,
  getZ=function() return 0 end,getVehicle=function() return nil end}
 local target={save='Sandbox/NewSave',player='Test Survivor',slot='0',session=session}

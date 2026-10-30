@@ -72,7 +72,7 @@ the final item-existence check and rejects unknown types without a grant.
 ## Vehicle delivery
 
 After deploying the vehicle-capable payload, manually restart/load the game.
-`ready` must report a fresh heartbeat with `capabilities=give,spawn_vehicle`.
+`ready` must report a fresh heartbeat with `spawn_vehicle_key` capability.
 The CLI rejects older running payloads before archiving or publishing a vehicle
 request. Item requests remain compatible with the original protocol.
 
@@ -99,8 +99,10 @@ parking areas work better than cramped roads. The engine also checks placement.
 
 There are no user-supplied coordinates, scripts, quantity or tuning overrides.
 The vanilla `addVehicleDebug` API chooses skin and applies its own initial part
-condition/rust, fuel and key behavior. Courier does not add keys, refuel, repair,
-hotwire, unlock, or guarantee the vehicle can be driven immediately.
+condition/rust and fuel behavior. Courier adds one matching key to your inventory
+using `vehicle:createVehicleKey()`, verifies its key ID against the vehicle, and
+adds that exact item instance. It does not refuel, repair, hotwire or unlock the
+vehicle, or guarantee the vehicle can be driven immediately.
 
 A permanent claim records type and planned coordinates before the one engine
 call. A later gameplay poll checks the returned object in the live cell's
@@ -112,10 +114,33 @@ interrupted receipt remains uncertain and cannot be automatically retried.
 While registration is pending, `result` may report a claim without a receipt;
 inspect that same UUID again, never submit another UUID to retry it.
 
-Vehicle requests use protocol version 2 (`action=spawn_vehicle`, `vehicle=...`),
+New vehicle requests use protocol version 3 (`action=spawn_vehicle`, `vehicle=...`),
 sharing the same slot, target/session/expiry checks and evidence directories
 with version-1 item requests. Success verifies live creation, not disk
 persistence, collision behavior while driving or native crash recovery.
+
+Success for version 3 additionally requires `keyadded=1`, `keyid` and `keytype`.
+If key creation/addition fails after a vehicle exists, the receipt is uncertain
+with `spawned=1`: never spawn another vehicle or automatically retry the key.
+Legacy version-2 requests and receipts keep their original no-key meaning.
+The new CLI requires the matching-key capability before publishing; it cannot
+silently deliver only a car through the older running payload.
+
+For an explicitly requested matching key to an existing courier vehicle:
+
+```sh
+python3 scripts/knox-courier.py key SUCCESSFUL_SPAWN_UUID \
+  --save 'Sandbox/YOUR_SAVE' --player 'First Last'
+```
+
+This separate version-3 `vehicle_key` action resolves the exact type and
+persistent SQL ID from the successful spawn receipt. The game requires that
+loaded vehicle, not another vehicle of the same model. If its runtime ID changed
+after reload, it searches only loaded squares within 32 tiles on each axis of
+the recorded spawn. No vehicle is spawned by this command. Success requires
+`spawned=0`, `keyadded=1` and matching source/vehicle/key evidence. All claim,
+receipt, shared-slot and no-blind-retry safeguards apply. A generic `Base.CarKey`
+item does not guarantee the correct lock ID.
 
 See [vehicle validation](docs/vehicle-validation.md) for API evidence and the
 remaining native acceptance steps.
