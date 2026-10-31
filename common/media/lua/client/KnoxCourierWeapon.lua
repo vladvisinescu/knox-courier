@@ -1,7 +1,6 @@
 -- Versioned, fixed configurations resolved against installed Guns of Marz scripts.
 -- Requests select data, never Lua function names or executable expressions.
 local W = {}
-local integralSlots = {Bolt=true, StockIntegrated=true, UnderbarrelChamber=true, Underbarrel=true}
 local configurations = {
     marz_ak74 = {item="MarzGuns.AK74", bullet="SWMG.545x39_Bullet", rounds=0, magazine="MarzGuns.545x39Magazine30_Bakelite", parts={
         {"RailUp", "MarzGuns.AK_Mount"}, {"Scope", "MarzGuns.ElcanX2_Scope"},
@@ -89,9 +88,14 @@ function W.prepare(r)
         assert(instanceof(item, "HandWeapon"), "configuration requires firearm")
         for _, pair in ipairs(parts) do
             local part = assert(instanceItem(pair[2]), "configuration part factory returned nil")
-            assert(instanceof(part, "WeaponPart") and part:getPartType() == pair[1], "configuration part slot mismatch")
-            -- Integral/animation components are deliberately registered on FakeItem.
-            if not integralSlots[pair[1]] then assert(part:getMountOn():contains(r.item), "configuration part incompatible") end
+            assert(instanceof(part, "WeaponPart") and part:getFullType() == pair[2] and part:getPartType() == pair[1],
+                "configuration part type/slot mismatch: " .. pair[2])
+            -- Compatibility is the fixed, source-checked configuration above,
+            -- including its required mounts, not a caller-provided part list.
+            -- The native MountOn list rejected a registered AK combination in
+            -- the live GoM session; do not use it as an assembly gate. Integral
+            -- parts are also deliberately registered on FakeItem by GoM.
+
             local old = item:getWeaponPart(pair[1])
             if old then item:detachWeaponPart(old) end
             item:attachWeaponPart(part)

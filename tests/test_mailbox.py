@@ -65,6 +65,42 @@ class MailboxTests(unittest.TestCase):
         second=subprocess.run(args,cwd=repo,check=True,capture_output=True,text=True)
         self.assertEqual(second.stdout.strip(),'0')
 
+    def failed_configuration(self, **changes):
+        a=self.configured_intent();m.handle(a)
+        receipt=m.read(m.BOX/'request.txt');receipt.pop('end')
+        receipt.update(state='uncertain',reason='configuration_exception_do_not_replay',added='0')
+        receipt.update(changes)
+        m.atomic(m.BOX/'receipts'/(a['id']+'.txt'),m.encode(receipt))
+        return a
+
+    def test_explicit_empty_resolution_preserves_evidence_and_never_replays(self):
+        a=self.failed_configuration()
+        paths=[m.BOX/'request.txt',m.BOX/'requests'/(a['id']+'.txt'),m.BOX/'receipts'/(a['id']+'.txt')]
+        (m.BOX/'claims'/(a['id']+'.txt')).write_text('id='+a['id']+'\nend=1\n')
+        paths.append(m.BOX/'claims'/(a['id']+'.txt'))
+        original={p:p.read_bytes() for p in paths}
+        fresh=a | dict(id=str(uuid.uuid4()))
+        with self.assertRaisesRegex(ValueError,'unresolved'):m.handle(fresh)
+        resolve=dict(op='resolve-empty',id=a['id'],save=a['save'],player=a['player'])
+        self.assertEqual(m.handle(resolve)['state'],'reconciled')
+        resolution=(m.BOX/'resolutions'/(a['id']+'.txt')).read_bytes()
+        self.assertEqual(m.handle(resolve)['state'],'reconciled')
+        self.assertEqual((m.BOX/'resolutions'/(a['id']+'.txt')).read_bytes(),resolution)
+        self.assertEqual({p:p.read_bytes() for p in paths},original)
+        self.assertEqual(m.handle(a)['state'],'uncertain')
+        self.assertEqual(m.handle(fresh)['state'],'pending')
+        for p in paths[1:]:self.assertEqual(p.read_bytes(),original[p])
+
+    def test_resolution_rejects_partial_or_unrelated_outcomes(self):
+        a=self.failed_configuration()
+        resolve=dict(op='resolve-empty',id=a['id'],save=a['save'],player=a['player'])
+        with self.assertRaises(ValueError):m.handle(resolve | dict(player='Other'))
+        path=m.BOX/'receipts'/(a['id']+'.txt');receipt=m.read(path);receipt.pop('end')
+        for change in [dict(added='1'),dict(reason='inventory_exception_do_not_replay'),dict(state='error')]:
+            m.atomic(path,m.encode(receipt | change))
+            with self.subTest(change=change),self.assertRaises(ValueError):m.handle(resolve)
+        self.assertFalse((m.BOX/'resolutions'/(a['id']+'.txt')).exists())
+
     def test_enable_backed_up_and_idempotent(self):
         m.handle({'op': 'enable'})
         self.assertEqual(len(list((m.ROOT / 'mods').glob('*.bak'))), 1)

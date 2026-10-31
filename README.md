@@ -9,7 +9,7 @@ full item type**, including loaded mods, and a separate single-vehicle spawn
 action with conservative placement checks. `Base.Pillow` is only an example.
 No Zom-Boy dependency, executable requests, Java agent, UI, or save-file editing.
 
-## Assembled weapons, loaded magazines and one-request starter kit (0.4.0)
+## Assembled weapons, loaded magazines and one-request starter kit (0.4.1)
 
 Optional `give --configuration NAME` uses protocol version 4 and requires the
 running `give_configured` capability. Manually restart after payload deployment.
@@ -56,6 +56,30 @@ replay protection. These are not native Guns of Marz gameplay acceptance.
 Deployment for this change is explicitly scoped to Viewpoint Mac; the default
 Deck deployment script must not be used for a Mac-only request. The separately
 bound local Mac client preserves the same mailbox validation without SSH.
+
+### Native assembly failure and explicit reconciliation
+
+The first native starter request `fdc215b2-3ba3-48e4-9a9c-33613d591462`
+failed during detached assembly: the native `MountOn` list rejected an AK
+combination present in the installed GoM scripts. No inventory insertion was
+reached (`added=0`), and the user checked inventory and explicitly confirmed no
+items appeared before authorizing a fix and fresh attempt. This is failure
+and reconciliation evidence, not successful in-game acceptance.
+
+Version 0.4.1 uses the fixed source-checked configuration as the compatibility
+allowlist, with exact registered type, WeaponPart class, slot, required mounts,
+ammo, and before/after attachment-state verification. Native `MountOn` list
+membership does not gate these fixed configurations. Caller-selected arbitrary
+parts remain unsupported.
+
+`resolve-empty UUID --save MODE/SAVE --player NAME` is an explicit operator
+command, permitted only AFTER the user confirms no items appeared. It accepts
+only a matching version-4 `configuration_exception_do_not_replay` receipt with
+`added=0`. It writes a sealed resolution record and preserves all original
+claims, receipts and requests. Only that reconciled pre-insertion failure may
+release the shared slot for a fresh authorized request. Original UUIDs still
+inspect their old outcome; they never replay. Partial inventory insertions and
+other uncertain outcomes cannot use this recovery command.
 
 ## First use
 

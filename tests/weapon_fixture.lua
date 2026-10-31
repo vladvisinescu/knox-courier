@@ -22,14 +22,14 @@ function instanceItem(fullType)
   slot=magazine and 'Clip' or slots[short], max=short:find('150') and 150 or (short:find('100') and 100 or 30),
   rounds=7, data={AmmoList={'old'}}, parts={}, chamber=true}
  function item:getFullType() return self.fullType end
- function item:getPartType() return self.slot end
+ function item:getPartType() return F.wrongSlot and "InvalidSlot" or self.slot end
  function item:getMaxAmmo() return self.max end
  function item:setMaxAmmo(n) self.max=n end
  function item:getCurrentAmmoCount() return self.rounds end
  function item:setCurrentAmmoCount(n) self.rounds=n end
  function item:getAmmoType() return {getItemKey=function() return F.badAmmo and 'Base.Wrong' or bullet end} end
  function item:getModData() return self.data end
- function item:getMountOn() return {contains=function() return not F.incompatible end} end
+ function item:getMountOn() error("native MountOn must not gate fixed configurations") end
  function item:getWeaponPart(slot) return self.parts[slot] end
  function item:detachWeaponPart(part) self.parts[part.slot]=nil end
  function item:attachWeaponPart(part) if not F.ignoreAttach then self.parts[part.slot]=part end end

@@ -125,6 +125,27 @@ def result(request_id):
     return {'id': request_id, 'state': 'unknown', 'reason': 'no_mailbox_evidence_do_not_blindly_retry'}
 
 
+def empty_configuration_failure(request_id, save, player):
+    prior = result(request_id)
+    if (prior.get('state') != 'uncertain' or prior.get('reason') != 'configuration_exception_do_not_replay'
+            or prior.get('added') != '0' or prior.get('version') != '4'
+            or prior.get('save') != save or prior.get('player') != player):
+        raise ValueError('only a matching pre-insertion configuration failure can be reconciled')
+    return prior
+
+
+def reconciled_empty(prior):
+    path = BOX / 'resolutions' / (valid_id(prior['id']) + '.txt')
+    resolution = read(path)
+    if not resolution:
+        return False
+    empty_configuration_failure(prior['id'], prior['save'], prior['player'])
+    return all(resolution.get(k) == v for k, v in {
+        'id': prior['id'], 'save': prior['save'], 'player': prior['player'],
+        'resolution': 'user_confirmed_no_items', 'version': '1'
+    }.items())
+
+
 def readiness():
     config = read(BOX / 'config.txt')
     s = read(BOX / 'status.txt')
@@ -177,6 +198,22 @@ def handle(a):
         return readiness()
     if op == 'result':
         return result(a['id'])
+    if op == 'resolve-empty':
+        # Explicit operator action only, after the user has checked inventory.
+        # No claim/receipt/request is changed, removed, replayed or republished.
+        request_id = valid_id(a['id'])
+        with safe(BOX / 'submit.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            empty_configuration_failure(request_id, a['save'], a['player'])
+            directory = safe(BOX / 'resolutions'); directory.mkdir(exist_ok=True)
+            path = directory / (request_id + '.txt')
+            old = read(path)
+            fields = dict(version='1', id=request_id, save=a['save'], player=a['player'], resolution='user_confirmed_no_items')
+            if old and any(old.get(k) != v for k, v in fields.items()):
+                raise ValueError('resolution already has different evidence')
+            if not old:
+                atomic(path, encode(fields | dict(timestamp=int(time.time()*1000))))
+            return {'id': request_id, 'state': 'reconciled', 'reason': 'user_confirmed_no_items_original_evidence_preserved'}
     if op not in ['give', 'vehicle', 'key']:
         raise ValueError('unsupported operation')
     key_only = op == 'key'
@@ -223,7 +260,7 @@ def handle(a):
         old = read(BOX / 'request.txt')
         if old:
             prior = result(old['id'])
-            if prior['state'] not in ['success', 'error'] or prior.get('reason') == 'partial_delivery_do_not_replay':
+            if (prior['state'] not in ['success', 'error'] or prior.get('reason') == 'partial_delivery_do_not_replay') and not reconciled_empty(prior):
                 raise ValueError('mailbox blocked by unresolved prior request ' + old['id'])
         s = readiness()
         if s['state'] != 'ready' or s['save'] != a['save'] or s['player'] != a['player']:

@@ -1,5 +1,5 @@
 name=Knox Courier
 id=KnoxCourier
 description=Opt-in single-player item delivery and nearby vehicle spawning through a local SSH file mailbox.
-modversion=0.4.0
+modversion=0.4.1
 versionMin=42.21

@@ -48,6 +48,8 @@ def main():
     for op in ['ready', 'deploy', 'enable-global']:
         sub.add_parser(op)
     r = sub.add_parser('result'); r.add_argument('id')
+    resolve = sub.add_parser('resolve-empty', help='only after user confirms no items from a failed configuration')
+    resolve.add_argument('id'); resolve.add_argument('--save', required=True); resolve.add_argument('--player', required=True)
     for action in ['give', 'vehicle', 'key']:
         g = sub.add_parser(action)
         g.add_argument('source' if action == 'key' else ('item' if action == 'give' else 'vehicle'),
@@ -78,7 +80,7 @@ def main():
                 time.sleep(2)
                 result = remote({'op': 'result', 'id': packet['id']})
     print(json.dumps(result, indent=2, ensure_ascii=False))
-    return 0 if result['state'] in ['ready', 'success', 'verified', 'enabled_globally'] else 2
+    return 0 if result['state'] in ['ready', 'success', 'verified', 'enabled_globally', 'reconciled'] else 2
 
 
 if __name__ == '__main__':

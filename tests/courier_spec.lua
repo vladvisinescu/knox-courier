@@ -93,7 +93,7 @@ local function configured(name, item)
  local r=req(); r.version='4';r.configuration=name;r.item=item;return r
 end
 local function setupConfigured()
- F.throwType=nil;F.badAmmo=nil;F.incompatible=nil;F.ignoreAttach=nil;F.created=0
+ F.throwType=nil;F.badAmmo=nil;F.wrongSlot=nil;F.ignoreAttach=nil;F.created=0
  F.guard=function() assert(files['KnoxCourier/claims/'..id..'.txt'], 'factory before claim') end
  inv.AddItem=function(_, item) adds=adds+1;return item end
 end
@@ -137,7 +137,7 @@ configRun('starter rejects multiple packs',function()
  local r=configured('viewpoint_starter','Base.Bag_ALICEpack_Army');r.quantity='2';C.process(r,target,player,now)
  assert(adds==0 and F.created==0 and has('starter_requires_one_pack'))
 end)
-for _, failure in ipairs({'throwType','badAmmo','incompatible','ignoreAttach'}) do
+for _, failure in ipairs({'throwType','badAmmo','wrongSlot','ignoreAttach'}) do
  configRun('configuration failure never adds or replays '..failure,function()
   if failure=='throwType' then F.throwType='Base.Crowbar' else F[failure]=true end
   local r=configured('viewpoint_starter','Base.Bag_ALICEpack_Army');C.process(r,target,player,now)
