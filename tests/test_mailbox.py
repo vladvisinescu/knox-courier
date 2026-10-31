@@ -25,6 +25,46 @@ class MailboxTests(unittest.TestCase):
         m.atomic(m.BOX / 'status.txt', m.encode(self.status))
         self.intent = dict(op='give', id=str(uuid.uuid4()), item='Base.Pillow', quantity=1, save='Sandbox/NewSave', player='Test Survivor')
 
+    def configured_intent(self, configuration='viewpoint_starter', item='Base.Bag_ALICEpack_Army'):
+        self.status['capabilities'] = 'give,give_configured'
+        m.atomic(m.BOX / 'status.txt', m.encode(self.status))
+        return self.intent | dict(configuration=configuration, item=item)
+
+    def test_configured_capability_and_type_validation(self):
+        a = self.configured_intent()
+        self.status['capabilities'] = 'give'
+        m.atomic(m.BOX / 'status.txt', m.encode(self.status))
+        with self.assertRaisesRegex(ValueError, 'configured-item capability'): m.handle(a)
+        self.assertFalse((m.BOX / 'request.txt').exists())
+        self.configured_intent()
+        for change in [dict(quantity=2), dict(item='Base.Pillow'), dict(configuration='arbitrary')]:
+            with self.subTest(change=change), self.assertRaises(ValueError): m.handle(a | change)
+        self.assertFalse((m.BOX / 'request.txt').exists())
+
+    def test_configured_receipt_requires_manifest_count_and_rounds(self):
+        a = self.configured_intent(); m.handle(a)
+        receipt = m.read(m.BOX / 'request.txt');receipt.pop('end')
+        receipt.update(state='success', reason='added_to_live_inventory', added='20', configured='20', rounds='1250')
+        path = m.BOX / 'receipts' / (a['id']+'.txt')
+        for change in [dict(added='1'), dict(configured='19'), dict(rounds='0'), dict(configuration='marz_ak74'), dict(version='1'), dict(action='wrong'), dict(reason='unverified')]:
+            with self.subTest(change=change):
+                m.atomic(path, m.encode(receipt | change))
+                with self.assertRaises(ValueError): m.result(a['id'])
+        m.atomic(path, m.encode(receipt))
+        self.assertEqual(m.result(a['id'])['state'], 'success')
+        with self.assertRaisesRegex(ValueError, 'configuration'):
+            m.handle(a | dict(configuration=None))
+
+    def test_configured_real_file_roundtrip_and_restart_no_duplicate(self):
+        a=self.configured_intent();m.handle(a)
+        repo=Path(__file__).resolve().parents[1]
+        args=['/opt/homebrew/bin/lua', 'tests/configured_file_runtime.lua', str(m.BOX.parent), str(int(time.time()*1000)), 's']
+        first=subprocess.run(args,cwd=repo,check=True,capture_output=True,text=True)
+        self.assertEqual(first.stdout.strip(),'20')
+        self.assertEqual(m.result(a['id'])['state'],'success')
+        second=subprocess.run(args,cwd=repo,check=True,capture_output=True,text=True)
+        self.assertEqual(second.stdout.strip(),'0')
+
     def test_enable_backed_up_and_idempotent(self):
         m.handle({'op': 'enable'})
         self.assertEqual(len(list((m.ROOT / 'mods').glob('*.bak'))), 1)

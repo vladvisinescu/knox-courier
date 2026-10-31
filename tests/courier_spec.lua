@@ -87,4 +87,71 @@ run('tick delivers session-bound request exactly once',function()
  assert(adds==1 and has('state=success'));C.last=0;C.tick();assert(adds==1)
 end)
 run('parser rejects unsealed and duplicate fields',function() assert(not P.parse({'id=x','id=y','end=1'}));assert(not P.parse({'id=x'})) end)
+local F = dofile('tests/weapon_fixture.lua')
+local originalAdd=inv.AddItem
+local function configured(name, item)
+ local r=req(); r.version='4';r.configuration=name;r.item=item;return r
+end
+local function setupConfigured()
+ F.throwType=nil;F.badAmmo=nil;F.incompatible=nil;F.ignoreAttach=nil;F.created=0
+ F.guard=function() assert(files['KnoxCourier/claims/'..id..'.txt'], 'factory before claim') end
+ inv.AddItem=function(_, item) adds=adds+1;return item end
+end
+local function configRun(name, fn)
+ run(name,function() setupConfigured();fn();inv.AddItem=originalAdd end)
+end
+configRun('AK assembled and empty chamber with required mounts', function()
+ local delivered;inv.AddItem=function(_,item) adds=adds+1;delivered=item;return item end
+ C.process(configured('marz_ak74','MarzGuns.AK74'),target,player,now)
+ assert(adds==1 and has('state=success') and delivered:getWeaponPart('Canon'):getFullType()=='MarzGuns.PBS-1_Suppressor')
+ assert(delivered:getWeaponPart('RailUp'):getFullType()=='MarzGuns.AK_Mount' and not delivered:isRoundChambered())
+end)
+configRun('CAR assembled with light laser grip and mounts', function()
+ local delivered;inv.AddItem=function(_,item) adds=adds+1;delivered=item;return item end
+ C.process(configured('marz_car15','MarzGuns.CAR15'),target,player,now)
+ assert(adds==1 and has('state=success'))
+ for _, slot in ipairs({'LightRifle','LaserRifle','Foregrip','RailUp','RailDown','RailLeft','RailRight','CanonMount','Canon','StockIntegrated','UnderbarrelChamber','Underbarrel'}) do assert(delivered:getWeaponPart(slot)) end
+end)
+for _, row in ipairs({{'marz_545_drum','MarzGuns.545x39Magazine100_Drum',100}, {'marz_556_150','MarzGuns.556x45Magazine150_STANAG',150}}) do
+ configRun('five loaded magazines '..row[1],function()
+  local unique={};inv.AddItem=function(_,item) adds=adds+1;assert(not unique[item]);unique[item]=true
+   assert(item:getCurrentAmmoCount()==row[3] and #item:getModData().AmmoList==row[3]);return item end
+  local r=configured(row[1],row[2]);r.quantity='5';C.process(r,target,player,now)
+  assert(adds==5 and has('configured=5') and has('rounds='..row[3]))
+ end)
+end
+configRun('starter one request has both guns ten loaded magazines and eight gear items',function()
+ local totalRounds, types=0,{}
+ inv.AddItem=function(_,item) adds=adds+1;types[item:getFullType()]=(types[item:getFullType()] or 0)+1
+  if item:getPartType()=='Clip' then totalRounds=totalRounds+item:getCurrentAmmoCount() end;return item end
+ C.process(configured('viewpoint_starter','Base.Bag_ALICEpack_Army'),target,player,now)
+ assert(adds==20 and totalRounds==1250 and has('added=20') and has('rounds=1250') and has('state=success'))
+ assert(types['MarzGuns.AK74']==1 and types['MarzGuns.CAR15']==1 and types['Base.Crowbar']==1 and types['Base.BaseballBat_Can']==1)
+ C.seen=nil;C.process(configured('viewpoint_starter','Base.Bag_ALICEpack_Army'),target,player,now);assert(adds==20)
+end)
+configRun('wrong configuration type fails before factory claim or addition',function()
+ C.process(configured('marz_ak74','Base.Pillow'),target,player,now)
+ assert(adds==0 and F.created==0 and has('configuration_item_mismatch') and not files['KnoxCourier/claims/'..id..'.txt'])
+end)
+configRun('starter rejects multiple packs',function()
+ local r=configured('viewpoint_starter','Base.Bag_ALICEpack_Army');r.quantity='2';C.process(r,target,player,now)
+ assert(adds==0 and F.created==0 and has('starter_requires_one_pack'))
+end)
+for _, failure in ipairs({'throwType','badAmmo','incompatible','ignoreAttach'}) do
+ configRun('configuration failure never adds or replays '..failure,function()
+  if failure=='throwType' then F.throwType='Base.Crowbar' else F[failure]=true end
+  local r=configured('viewpoint_starter','Base.Bag_ALICEpack_Army');C.process(r,target,player,now)
+  assert(adds==0 and has('state=uncertain'));local created=F.created;C.seen=nil;C.process(r,target,player,now);assert(F.created==created)
+ end)
+end
+configRun('starter partial insertion is uncertain and never retried',function()
+ inv.AddItem=function(_,item) adds=adds+1;if adds==3 then error('insertion failed') end;return item end
+ local r=configured('viewpoint_starter','Base.Bag_ALICEpack_Army');C.process(r,target,player,now)
+ assert(adds==3 and has('added=2') and has('state=uncertain'))
+ C.seen=nil;C.process(r,target,player,now);assert(adds==3)
+end)
+configRun('configured claim write failure prevents factories',function()
+ failWrite='KnoxCourier/claims/'..id..'.txt'
+ assert(not pcall(C.process,configured('marz_ak74','MarzGuns.AK74'),target,player,now));assert(F.created==0 and adds==0)
+end)
 print(tests..' Lua checks passed')

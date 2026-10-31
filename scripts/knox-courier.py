@@ -54,6 +54,7 @@ def main():
                        help='successful spawn UUID' if action == 'key' else 'exact registered Module.Type')
         if action == 'give':
             g.add_argument('--quantity', type=int, default=1, choices=range(1, 21))
+            g.add_argument('--configuration', choices=['marz_ak74', 'marz_545_drum', 'marz_car15', 'marz_556_150', 'viewpoint_starter'], default=None)
         else:
             g.set_defaults(quantity=1)
         g.add_argument('--save', required=True, help='exact mode/save from ready')

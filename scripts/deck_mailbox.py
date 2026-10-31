@@ -87,12 +87,16 @@ def result(request_id):
         with_key = vehicle and intent['version'] == '3'
         keys = ['id', 'save', 'player', 'quantity', 'session']
         keys += ['version', 'action', 'vehicle'] if vehicle else ['item']
+        if intent and intent.get('version') == '4':
+            keys += ['version', 'action', 'configuration']
+            if receipt['state'] == 'success' and (receipt.get('reason') != 'added_to_live_inventory' or receipt.get('configured') != str(int(intent['quantity']) * (20 if intent['configuration'] == 'viewpoint_starter' else 1)) or receipt.get('rounds') != {'marz_545_drum': '100', 'marz_556_150': '150', 'marz_ak74': '0', 'marz_car15': '0', 'viewpoint_starter': '1250'}.get(intent['configuration'])):
+                raise ValueError('configured success missing verified configuration; do not replay')
         if key_only:
             keys += ['source', 'sqlid']
         if not intent or any(receipt.get(k) != intent.get(k) for k in keys):
             raise ValueError('receipt does not match archived intent; do not replay')
         count_field = 'keyadded' if key_only else ('spawned' if vehicle else 'added')
-        if receipt['state'] == 'success' and receipt.get(count_field) != intent['quantity']:
+        if receipt['state'] == 'success' and receipt.get(count_field) != str(int(intent['quantity']) * (20 if intent.get('configuration') == 'viewpoint_starter' else 1)):
             raise ValueError('inconsistent success count; do not replay')
         if vehicle and receipt['state'] == 'success':
             reason = 'matching_key_added_to_inventory' if key_only else ('spawned_in_live_world_with_key' if with_key else 'spawned_in_live_world')
@@ -194,6 +198,12 @@ def handle(a):
         raise ValueError('quantity must be 1..20')
     if vehicle and a['quantity'] != 1:
         raise ValueError('vehicle quantity must be one')
+    configuration = a.get('configuration')
+    configurations = {'marz_ak74': 'MarzGuns.AK74', 'marz_545_drum': 'MarzGuns.545x39Magazine100_Drum', 'marz_car15': 'MarzGuns.CAR15', 'marz_556_150': 'MarzGuns.556x45Magazine150_STANAG', 'viewpoint_starter': 'Base.Bag_ALICEpack_Army'}
+    if configuration is not None and (vehicle or configuration not in configurations or a[type_field] != configurations[configuration]):
+        raise ValueError('configuration does not match supported item')
+    if configuration == 'viewpoint_starter' and a['quantity'] != 1:
+        raise ValueError('starter quantity must be one')
     # Serialize Mac callers; never replace a request whose outcome is unresolved.
     with safe(BOX / 'submit.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -205,6 +215,8 @@ def handle(a):
             for key in ['save', 'player', type_field, 'quantity'] + (['source', 'sqlid'] if key_only else []):
                 if old.get(key) != str(a[key]):
                     raise ValueError('ID already belongs to different intent')
+            if old.get('configuration') != configuration:
+                raise ValueError('ID already belongs to different configuration')
             return result(request_id)  # Inspection only; never resubmit an existing ID.
         if safe(BOX / 'claims' / (request_id + '.txt')).exists() or safe(BOX / 'receipts' / (request_id + '.txt')).exists():
             raise ValueError('ID has prior evidence; inspect result')
@@ -217,11 +229,15 @@ def handle(a):
         if s['state'] != 'ready' or s['save'] != a['save'] or s['player'] != a['player']:
             raise ValueError('not ready for intended save/player; run ready')
         capability = 'vehicle_key' if key_only else ('spawn_vehicle_key' if vehicle else 'give')
-        if vehicle and capability not in s.get('capabilities', '').split(','):
-            raise ValueError('running mod lacks matching-key capability; manually restart/load the updated mod')
-        request = {'version': '3' if vehicle else '1', 'id': request_id, 'action': action, 'save': a['save'], 'player': a['player'],
+        if configuration:
+            capability = 'give_configured'
+        if (vehicle or configuration) and capability not in s.get('capabilities', '').split(','):
+            raise ValueError('running mod lacks ' + ('configured-item capability' if configuration else 'matching-key capability') + '; manually restart/load the updated mod')
+        request = {'version': '4' if configuration else ('3' if vehicle else '1'), 'id': request_id, 'action': action, 'save': a['save'], 'player': a['player'],
                    'slot': s['slot'], 'session': s['session'], type_field: a[type_field], 'quantity': a['quantity'],
                    'expires': int(time.time() * 1000) + 30000}
+        if configuration:
+            request['configuration'] = configuration
         if key_only:
             request.update(source=a['source'], sqlid=a['sqlid'])
         text = encode(request)

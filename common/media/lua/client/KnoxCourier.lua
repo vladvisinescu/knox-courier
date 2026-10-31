@@ -1,5 +1,6 @@
 local P = require "KnoxCourierProtocol"
 local V = require "KnoxCourierVehicle"
+local W = require "KnoxCourierWeapon"
 local C = {last = 0, counter = 0}
 local root = "KnoxCourier/"
 local function read(path)
@@ -48,6 +49,10 @@ local function receipt(r, state, reason, added, extra)
     else
         fields[#fields+1] = {"item", r.item or ""}
         fields[#fields+1] = {"added", added or 0}
+    end
+    if r.version == "4" then
+        fields[#fields+1] = {"action", r.action or ""}
+        fields[#fields+1] = {"configuration", r.configuration or ""}
     end
     for _, pair in ipairs(extra or {}) do
         if not (r.action == "vehicle_key" and pair[1] == "sqlid") then fields[#fields+1] = pair end
@@ -113,6 +118,10 @@ function C.process(r, target, player, now)
         keyExtra = V.confirm(found, r.vehicle, {x=found:getX(), y=found:getY()})
         if not keyExtra then receipt(r, "error", "referenced_vehicle_not_confirmed"); C.seen = r.id; return end
     elseif not getScriptManager():FindItem(r.item) then receipt(r, "error", "unknown_item"); C.seen = r.id; return end
+    if r.version == "4" then
+        local ok, problem = pcall(W.preflight, r)
+        if not ok or problem then receipt(r, "error", ok and problem or "configuration_preflight_failed"); C.seen = r.id; return end
+    end
     -- Close and read back the claim BEFORE invoking any inventory/world mutation.
     local claimFields = {{"id", r.id}, {"session", target.session}}
     if plan then
@@ -149,12 +158,30 @@ function C.process(r, target, player, now)
     end
     local added = 0
     for _ = 1, quantity do
-        local ok, item = pcall(function() return player:getInventory():AddItem(r.item) end)
-        if not ok then receipt(r, "uncertain", "inventory_exception_do_not_replay", added); C.seen = r.id; return end
-        if not item then receipt(r, "error", "partial_delivery_do_not_replay", added); C.seen = r.id; return end
-        added = added + 1
+        local batch
+        if r.version == "4" then
+            local ok, prepared = pcall(W.prepareBatch, r)
+            if not ok then
+                print("[KnoxCourier] Configuration failed; do not replay: " .. tostring(prepared))
+                receipt(r, "uncertain", "configuration_exception_do_not_replay", added); C.seen=r.id; return
+            end
+            batch = prepared
+        else batch = {{item=r.item}} end
+        for _, entry in ipairs(batch) do
+            local ok, item = pcall(function()
+                local delivered = player:getInventory():AddItem(entry.item)
+                if r.version == "4" then
+                    if delivered ~= entry.item then error("configured inventory item identity mismatch") end
+                    if entry.request then W.verify(delivered, entry.request) end
+                end
+                return delivered
+            end)
+            if not ok then receipt(r, "uncertain", "inventory_exception_do_not_replay", added); C.seen = r.id; return end
+            if not item then receipt(r, "error", "partial_delivery_do_not_replay", added); C.seen = r.id; return end
+            added = added + 1
+        end
     end
-    receipt(r, "success", "added_to_live_inventory", added)
+    receipt(r, "success", "added_to_live_inventory", added, r.version == "4" and {{"configured", added}, {"rounds", W.rounds(r)}} or nil)
     C.seen = r.id
 end
 function C.tick()
@@ -181,7 +208,7 @@ function C.tick()
     end
     write("status.txt", {{"version", "1"}, {"state", C.fault and "fault" or "ready"},
         {"reason", C.fault or "eligible_single_player"}, {"save", save}, {"player", name},
-        {"slot", "0"}, {"session", C.session}, {"timestamp", now}, {"capabilities", "give,spawn_vehicle,spawn_vehicle_key,vehicle_key"}})
+        {"slot", "0"}, {"session", C.session}, {"timestamp", now}, {"capabilities", "give,give_configured,spawn_vehicle,spawn_vehicle_key,vehicle_key"}})
 end
 Events.OnTick.Add(function()
     local ok, problem = pcall(C.tick)

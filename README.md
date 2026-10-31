@@ -9,6 +9,54 @@ full item type**, including loaded mods, and a separate single-vehicle spawn
 action with conservative placement checks. `Base.Pillow` is only an example.
 No Zom-Boy dependency, executable requests, Java agent, UI, or save-file editing.
 
+## Assembled weapons, loaded magazines and one-request starter kit (0.4.0)
+
+Optional `give --configuration NAME` uses protocol version 4 and requires the
+running `give_configured` capability. Manually restart after payload deployment.
+Plain `give` and all existing vehicle/key protocols retain their behavior. These
+fixed configurations require the installed Guns of Marz/Gunworks item types;
+Courier itself has no hard dependency on those mods.
+
+| Configuration | Exact `give` type | Result per quantity |
+| --- | --- | --- |
+| `marz_ak74` | `MarzGuns.AK74` | Full-condition rifle, AK optic mount, Elcan 2×, AK muzzle adapter, PBS-1, empty 30-round magazine and locked bolt |
+| `marz_car15` | `MarzGuns.CAR15` | Full-condition rifle, four rails, Elcan 2×, MK2 foregrip, SR7 light, AimRight laser, AR muzzle adapter, NDR suppressor, empty 30-round magazine, locked bolt, deployed stock and standard integral underbarrel parts |
+| `marz_545_drum` | `MarzGuns.545x39Magazine100_Drum` | 100 rounds of `SWMG.545x39_Bullet` |
+| `marz_556_150` | `MarzGuns.556x45Magazine150_STANAG` | 150 rounds of `SWMG.556x45_Bullet` |
+| `viewpoint_starter` | `Base.Bag_ALICEpack_Army` | One fixed 20-item kit; quantity must be 1 |
+
+The starter kit includes both rifles, five of each loaded magazine (1,250 rounds
+total), an army ALICE backpack, army and police bulletproof vests, army helmet,
+black leather gloves, army boots, crowbar, and `Base.BaseballBat_Can` (wooden bat
+reinforced with cans). Gear goes into inventory separately and is not equipped.
+The kit exceeds the backpack's capacity; it is not packed inside that container.
+Rifles arrive with empty chambers/30-round magazines; reload from the full spares.
+
+```sh
+python3 scripts/knox-courier.py give Base.Bag_ALICEpack_Army \
+  --configuration viewpoint_starter --save 'Sandbox/YOUR_SAVE' --player 'First Last'
+```
+
+Configuration names are fixed data, not arbitrary part lists, function paths or
+code. All registered types are checked before claiming. Factory callbacks and
+assembly occur only after a durable claim; the whole kit is prepared detached
+before insertion. Each firearm/loaded magazine is verified before and after
+inventory insertion. Both native round counts and Gunworks `AmmoList` are set.
+A successful starter receipt requires `configuration=viewpoint_starter`,
+`quantity=1`, `added=20`, `configured=20`, and `rounds=1250`, bound to the archived
+intent and live save/player/session. Standalone receipts use `added=quantity` and
+`rounds` per magazine (or zero for the empty firearm). Partial/exception outcomes
+are never retried automatically. Preparation/insertion is not transactional: a
+claim survives errors, and a partial insertion is uncertain. No disk-persistence
+claim is made from a live receipt.
+
+Offline checks cover assembly/ammo state, incompatible/type failures, failed
+claims, partial insertion, receipt validation and real-file process-restart
+replay protection. These are not native Guns of Marz gameplay acceptance.
+Deployment for this change is explicitly scoped to Viewpoint Mac; the default
+Deck deployment script must not be used for a Mac-only request. The separately
+bound local Mac client preserves the same mailbox validation without SSH.
+
 ## First use
 
 The payload is deployed and globally enabled on the Deck. **Manually restart
