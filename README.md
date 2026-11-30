@@ -9,6 +9,9 @@ full item type**, including loaded mods, and a separate single-vehicle spawn
 action with conservative placement checks. `Base.Pillow` is only an example.
 No Zom-Boy dependency, executable requests, Java agent, UI, or save-file editing.
 
+The Mac and Steam Deck installations were retired on 2026-11-30. This repository
+preserves the source and the [Project A-Life Mac adapter](archive/project-alife-mac/).
+
 ## Assembled weapons, loaded magazines and one-request starter kit (0.4.1)
 
 Optional `give --configuration NAME` uses protocol version 4 and requires the
@@ -83,9 +86,10 @@ other uncertain outcomes cannot use this recovery command.
 
 ## First use
 
-The payload is deployed and globally enabled on the Deck. **Manually restart
-Project Zomboid if it was already running, then create/load your intended new
-single-player save.** Check that Knox Courier is enabled when creating it.
+For a future installation, deploy and enable the payload as described below.
+**Manually restart Project Zomboid if it was already running, then create/load
+your intended new single-player save.** Check that Knox Courier is enabled when
+creating it.
 Global mod defaults apply to new saves; they do not change existing saves' lists.
 No item request was submitted during setup.
 
